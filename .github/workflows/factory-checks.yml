@@ -1,0 +1,71 @@
+# Written by the open-source factory (npm run review / verify): never part of a PR.
+name: factory-checks
+on:
+  push:
+    branches: ['factory-checks/**']
+permissions:
+  contents: read
+jobs:
+  checks:
+    runs-on: ubuntu-latest
+    timeout-minutes: 215
+    env:
+      FC_BASE: b40af254c19f0201642519f79c3d64928fde85c3
+      FC_BASE_BRANCH: "main"
+      FC_BODY: "Rml4ZXMgIzYzMQoKQ3JlYXRpbmcgYW4gYW5ub3RhdGlvbiB3aXRoaW4gdGhlIGZpcnN0IDI1MCBtcyBvZiBwYWdlIGxvYWQgY291bGQgdGhyb3cgYmVjYXVzZSB0aGUgdW5kbyBzdGFjayB0cmllZCB0byBtZXJnZSB0aGUgY2hhbmdlIGludG8gYSBub25leGlzdGVudCBoaXN0b3J5IGVudHJ5LiBUaGUgZmlyc3QgYW5ub3RhdGlvbiBjYW4gbm93IGJlIGNyZWF0ZWQgYW5kIHVuZG9uZSBub3JtYWxseS4KCiMjIEFwcHJvYWNoCgpJbml0aWFsaXplIGBsYXN0RXZlbnRgIHRvIGAtSW5maW5pdHlgIHNvIHRoZSBmaXJzdCBjaGFuZ2UgYWx3YXlzIHN0YXJ0cyBhbiB1bmRvIHN0ZXAuIFRoaXMga2VlcHMgdGhlIGV4aXN0aW5nIGRlYm91bmNlIGxvZ2ljIGZvciBzdWJzZXF1ZW50IGNoYW5nZXMgYW5kIGF2b2lkcyB0cmVhdGluZyBpbXBvcnRlZCBoaXN0b3J5IGFzIGEgcmVjZW50IGV2ZW50LgoKIyMgVGVzdHMKCkFkZGVkIHJlZ3Jlc3Npb24gY292ZXJhZ2UgZm9yIGZpcnN0IGNoYW5nZXMgYXQgMCwgMTgwLCAyNTAgYW5kIDI4MCBtcywgaW5jbHVkaW5nIHVuZG9pbmcgdHdvIHJhcGlkIGNoYW5nZXMgdG9nZXRoZXIuIFRoZSBmaXJzdCB0aHJlZSBjYXNlcyByZXByb2R1Y2VkIHRoZSBleGNlcHRpb24gYmVmb3JlIHRoZSBmaXguIEFsbCAyNyBjb3JlIHN0YXRlIHRlc3RzIHBhc3Mgd2l0aCB0aGUgZml4Lg=="
+      NX_DAEMON: 'false'
+    steps:
+      - name: machine
+        run: df -h / || true; nproc; free -g || true
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 3
+      - name: the tree to verify
+        run: |
+          git checkout --detach HEAD^
+          git update-ref "refs/remotes/origin/$FC_BASE_BRANCH" "$FC_BASE"
+          git symbolic-ref refs/remotes/origin/HEAD "refs/remotes/origin/$FC_BASE_BRANCH"
+          echo "tree $(git rev-parse 'HEAD^{tree}') on $(git merge-base HEAD "origin/$FC_BASE_BRANCH")"
+          mkdir -p "$RUNNER_TEMP/fc/res"
+          if [ -n "$FC_BODY" ]; then echo "$FC_BODY" | base64 -d > "$RUNNER_TEMP/fc/pr-body.md"; echo "PR_BODY_FILE=$RUNNER_TEMP/fc/pr-body.md" >> "$GITHUB_ENV"; fi
+          cat > "$RUNNER_TEMP/fc/run.sh" <<'FACTORY_EOF'
+          i=$1
+          r="$RUNNER_TEMP/fc/res"
+          echo "$FC_NAME" | base64 -d > "$r/$i.name"
+          echo "$FC_CMD" | base64 -d > "$RUNNER_TEMP/fc/cmd-$i.sh"
+          echo "$ $(cat "$RUNNER_TEMP/fc/cmd-$i.sh")"
+          s=$(date +%s)
+          bash "$RUNNER_TEMP/fc/cmd-$i.sh" 2>&1 | tee "$r/$i.out"
+          c=${PIPESTATUS[0]}
+          echo "$c" > "$r/$i.code"
+          if [ "$c" -ne 0 ]; then
+            echo "::warning::$(cat "$r/$i.name") failed (exit $c); running it once more"
+            bash "$RUNNER_TEMP/fc/cmd-$i.sh" 2>&1 | tee "$r/$i.rerun.out"
+            echo "${PIPESTATUS[0]}" > "$r/$i.rerun.code"
+          fi
+          echo $(( $(date +%s) - s )) > "$r/$i.seconds"
+          exit 0
+          FACTORY_EOF
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "lts/*"
+      - name: package managers
+        run: corepack enable || true
+      - name: "check 1: install"
+        if: ${{ !cancelled() }}
+        timeout-minutes: 185
+        env:
+          FC_NAME: aW5zdGFsbA==
+          FC_CMD: bnBtIGluc3RhbGw=
+        run: bash "$RUNNER_TEMP/fc/run.sh" 0
+      - name: results
+        if: always()
+        run: |
+          df -h / || true
+          cd "$RUNNER_TEMP/fc/res" && for f in *.out; do [ -f "$f" ] && tail -c 200000 "$f" > "$f.tail" && mv "$f.tail" "$f"; done; ls -la
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: factory-checks-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/fc/res
+          retention-days: 7
